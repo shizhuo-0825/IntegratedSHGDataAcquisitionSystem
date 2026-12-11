@@ -1,0 +1,16 @@
+{
+  "root_folder": "C:/Xinyun/Data/20260515_HS_T_dep",
+  "background_modification_factor": "1.00",
+  "hotspot_threshold": "10000",
+  "reselect_roi": true,
+  "roi_window_width": "800",
+  "roi_window_height": "800",
+  "preview_window_width": "800",
+  "preview_window_height": "800",
+  "roi_line_thickness": "1",
+  "mosaic_thumb_size": "220",
+  "roi_config_path": "c:\\Xinyun\\projects\\beam_stabilizer\\src_proc\\batch_spot_roi.json",
+  "auto_open_output_folder": true,
+  "auto_open_preview": false,
+  "gui_settings_path": "c:\\Xinyun\\projects\\beam_stabilizer\\src_proc\\batch_spot_signal_gui_settings.json"
+}

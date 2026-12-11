@@ -1,0 +1,16 @@
+{
+  "folder": "C:/XY_temp/Data/20260715_PUMP P150 240ps/PSHG_PumpStatic_Batch221514",
+  "threshold": "60000",
+  "hot_spot_size": "0",
+  "hot_spot_ratio": "3",
+  "noise_level": "1",
+  "mad_k": "1",
+  "mad_max_iter": "10",
+  "use_config": false,
+  "open_output": false,
+  "roi_r0": "136",
+  "roi_c0": "133",
+  "roi_r1": "141",
+  "roi_c1": "137",
+  "settings_path": "c:\\Xinyun\\projects\\beam_stabilizer\\src_proc\\pshg_processing_gui_settings.json"
+}
