@@ -170,6 +170,7 @@ void CMeasureInfo::loadConfigs() {
 	m_pMeasureInfo->pump_pow = m_pump_power;
 	m_pMeasureInfo->pump_pol = m_pump_pol;
 	m_pMeasureInfo->pump_wavelength = m_pump_wavelength;
+	m_pMeasureInfo->wavelength = m_wavelength;
 	m_pMeasureInfo->loop = m_loop;
 	m_pMeasureInfo->enable_wait = m_enable_wait;
 	m_pMeasureInfo->wait_seconds = m_wait;
@@ -193,15 +194,18 @@ void CMeasureInfo::ListControlMode() {
 	m_pMeasureInfo->loop = m_loop;
 	m_pMeasureInfo->enable_wait = m_enable_wait;
 	m_pMeasureInfo->wait_seconds = m_wait;
-	m_status_image_List.Create(16, 16, ILC_COLOR32 | ILC_MASK, 3, 1);
 
-	CBitmap bmpG, bmpY, bmpR;
-	bmpG.LoadBitmap(IDB_BITMAP_G);
-	bmpY.LoadBitmap(IDB_BITMAP_Y);
-	bmpR.LoadBitmap(IDB_BITMAP_R);
-	m_status_image_List.Add(&bmpR, RGB(255, 255, 255)); // 0: Red
-	m_status_image_List.Add(&bmpY, RGB(255, 255, 255)); // 1: Yellow
-	m_status_image_List.Add(&bmpG, RGB(255, 255, 255)); // 2: Green
+	if (m_status_image_List.GetSafeHandle() == NULL) {
+		m_status_image_List.Create(16, 16, ILC_COLOR32 | ILC_MASK, 3, 1);
+		CBitmap bmpG, bmpY, bmpR;
+		bmpG.LoadBitmap(IDB_BITMAP_G);
+		bmpY.LoadBitmap(IDB_BITMAP_Y);
+		bmpR.LoadBitmap(IDB_BITMAP_R);
+		m_status_image_List.Add(&bmpR, RGB(255, 255, 255)); // 0: Red
+		m_status_image_List.Add(&bmpY, RGB(255, 255, 255)); // 1: Yellow
+		m_status_image_List.Add(&bmpG, RGB(255, 255, 255)); // 2: Green
+		m_status_List.SetImageList(&m_status_image_List, LVSIL_SMALL);
+	}
 
 	int g = 2;
 	int y = 1;
@@ -212,9 +216,7 @@ void CMeasureInfo::ListControlMode() {
 	m_status_List.ModifyStyle(
 		LVS_TYPEMASK,
 		LVS_REPORT);
-	m_status_List.SetImageList(
-		&m_status_image_List,
-		LVSIL_SMALL);
+
 	switch (m_pMeasureInfo->meas_type) {
 	case 0:
 		m_status_List.DeleteColumn(0);

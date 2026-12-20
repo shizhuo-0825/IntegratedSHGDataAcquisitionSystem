@@ -189,6 +189,7 @@
     </ResourceCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="AgentServer.h" />
     <ClInclude Include="andorParams.h" />
     <ClInclude Include="AppMessage.h" />
     <ClInclude Include="beamStabilizer.h" />
@@ -216,6 +217,8 @@
     <ClInclude Include="DelayStageCom.h" />
     <ClInclude Include="delayStageParams.h" />
     <ClInclude Include="framework.h" />
+    <ClInclude Include="httplib.h" />
+    <ClInclude Include="json.hpp" />
     <ClInclude Include="LINMotorParams.h" />
     <ClInclude Include="LockinCom.h" />
     <ClInclude Include="lockinParams.h" />
@@ -232,6 +235,12 @@
     <ClInclude Include="targetver.h" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="AgentCommands.cpp" />
+    <ClCompile Include="AgentServer.cpp">
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">NotUsing</PrecompiledHeader>
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="AgentSnapshot.cpp" />
     <ClCompile Include="beamStabilizer.cpp" />
     <ClCompile Include="beamStabilizerDlg.cpp" />
     <ClCompile Include="CANC300MoveBtn.cpp" />

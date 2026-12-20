@@ -45,12 +45,13 @@
 #include "MagnetParams.h"
 #include "MagnetCom.h"
 #include "CMagnet.h"
-
+#include <map>
+#include "AgentServer.h"
 
 
 constexpr UINT WM_UPDATE_BATCH = WM_USER + 101;
 constexpr UINT WM_MOVE_POLARIZERS = WM_USER + 120;
-
+constexpr UINT WM_AGENT_COMMAND = WM_APP + 0x200;
 // data for exchange between threads
 struct FrameData
 {
@@ -61,7 +62,10 @@ struct FrameData
 	unsigned long long frameId = 0;     // Number of frame for consumer
 };
 
-
+enum ScanAxis {
+	AX_TEMP = 0, AX_MAG = 1, AX_TIME_RES = 2, AX_PSHG_ITER = 3,
+	AX_PSHG_TYPE = 4, AX_PSHG_ANGLE = 5, AX_PUMP = 6, AX_COUNT = 7
+};
 
 // CbeamStabilizerDlg dialog
 class CbeamStabilizerDlg : public CDialogEx
@@ -643,4 +647,25 @@ public:
 	bool magnetSwitch();
 	void OnCancel();
 	afx_msg void OnBnClickedButton104();
+	
+	// ------------------------------------------------Scan order---------------------------------------------------
+
+	CDragListBox m_orderList;
+	std::array<int, AX_COUNT> OrderFromCodingIndex() const;
+	void FillOrderList();
+	bool ValidateCodingIndex(const int pos[AX_COUNT], CString& err) const;
+	bool ApplyScanOrder(const std::array<int, AX_COUNT>& order, CString& err);
+	void LoadScanOrder();
+	void SaveScanOrder();
+
+	//-------------------------------------------------Agent Server---------------------------------------------------
+	public:
+		std::map<std::string, std::string> BuildAgentSnapshot();   // 实现在 AgentSnapshot.cpp
+	private:
+		static const UINT_PTR AGENT_SNAPSHOT_TIMER = 41;           // 现有定时器 ID 是 1/3/11/12/17/20/23/31/75
+		AgentServer m_agentServer;
+		float m_andor_temperature_c = 0.f;
+		bool  m_andor_temperature_valid = false;
+		afx_msg LRESULT OnAgentCommand(WPARAM wParam, LPARAM lParam);
+		friend struct AgentCommandImpl;    // AgentCommands.cpp 需要访问页面和成员，又不想把 json.hpp 引入头文件
 };

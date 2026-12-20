@@ -259,6 +259,7 @@
 #define IDC_Go3                         1269
 #define IDC_Go4                         1270
 #define IDC_STATIC_CURRENT              1271
+#define IDC_CHECK_AGENT_CONTROL         1272
 #define IDC_COMBO22                     10025
 #define IDC_COMBO23                     10045
 #define IDC_BUTTON91                    10115
@@ -313,7 +314,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        176
 #define _APS_NEXT_COMMAND_VALUE         32771
-#define _APS_NEXT_CONTROL_VALUE         1272
+#define _APS_NEXT_CONTROL_VALUE         1273
 #define _APS_NEXT_SYMED_VALUE           113
 #endif
 #endif

@@ -167,6 +167,7 @@ void CAboutDlg::DoDataExchange(CDataExchange* pDX)
 }
 
 BEGIN_MESSAGE_MAP(CAboutDlg, CDialogEx)
+
 END_MESSAGE_MAP()
 
 
@@ -271,6 +272,7 @@ void CbeamStabilizerDlg::DoDataExchange(CDataExchange* pDX)
 	DDX_Check(pDX, IDC_CHECK4, m_shutter_enable_motor);
 	DDX_Control(pDX, IDC_TAB1, m_pumpTabs);
 	DDX_Check(pDX, IDC_CHECK7, m_shutter_autoOpen);
+	DDX_Control(pDX, IDC_LIST1, m_orderList);
 }
 
 BEGIN_MESSAGE_MAP(CbeamStabilizerDlg, CDialogEx)
@@ -290,6 +292,8 @@ BEGIN_MESSAGE_MAP(CbeamStabilizerDlg, CDialogEx)
 	ON_MESSAGE(WM_ATSM_OP_DONE, &CbeamStabilizerDlg::OnAtsmOpDone)
 	ON_MESSAGE(WM_ATSM_RAMP_PROGRESS, &CbeamStabilizerDlg::OnAtsmRampProgress)
 	ON_MESSAGE(WM_ATSM_RAMP_DONE, &CbeamStabilizerDlg::OnAtsmRampDone)
+	//-------------------------Agent Message------------------------
+	ON_MESSAGE(WM_AGENT_COMMAND, &CbeamStabilizerDlg::OnAgentCommand)
 	//-------------------------GUI Message-------------------------------
 	ON_MESSAGE(WM_UPDATE_BATCH,
 		&CbeamStabilizerDlg::updateUIinBatch)
@@ -374,20 +378,20 @@ BEGIN_MESSAGE_MAP(CbeamStabilizerDlg, CDialogEx)
 	ON_BN_CLICKED(IDC_BUTTON28, &CbeamStabilizerDlg::OnBnClickedButton28)
 	ON_BN_CLICKED(IDC_BUTTON29, &CbeamStabilizerDlg::OnBnClickedButton29)
 	ON_BN_CLICKED(IDC_BUTTON89, &CbeamStabilizerDlg::OnBnClickedButton89)
-		ON_BN_CLICKED(IDC_BUTTON_LOCKINUPDATE, &CbeamStabilizerDlg::OnBnClickedButtonLockinupdate)
-		ON_BN_CLICKED(IDC_BUTTON102, &CbeamStabilizerDlg::OnBnClickedButton102)
-		ON_BN_CLICKED(IDC_BUTTON82, &CbeamStabilizerDlg::OnBnClickedButton82)
-		ON_BN_CLICKED(IDC_BUTTON99, &CbeamStabilizerDlg::OnBnClickedButton99)
-		ON_NOTIFY(TCN_SELCHANGE, IDC_TAB1, &CbeamStabilizerDlg::OnTcnSelchangeTab1)
-		ON_BN_CLICKED(IDC_BUTTON23, &CbeamStabilizerDlg::OnBnClickedButton23)
-		ON_BN_CLICKED(IDC_BUTTON83, &CbeamStabilizerDlg::OnBnClickedButton83)
-		ON_BN_CLICKED(IDC_BUTTON31, &CbeamStabilizerDlg::OnBnClickedButton31)
-		ON_BN_CLICKED(IDC_BUTTON88, &CbeamStabilizerDlg::OnBnClickedButton88)
-		ON_BN_CLICKED(IDC_BUTTON103, &CbeamStabilizerDlg::OnBnClickedButton103)
-		ON_BN_CLICKED(IDC_BUTTON_2MEASUREINFO, &CbeamStabilizerDlg::OnBnClickedButton2measureinfo)
-		ON_BN_CLICKED(IDC_BUTTONMTA, &CbeamStabilizerDlg::OnBnClickedButtonmta)
-		ON_BN_CLICKED(IDC_BUTTON104, &CbeamStabilizerDlg::OnBnClickedButton104)
-		END_MESSAGE_MAP()
+	ON_BN_CLICKED(IDC_BUTTON_LOCKINUPDATE, &CbeamStabilizerDlg::OnBnClickedButtonLockinupdate)
+	ON_BN_CLICKED(IDC_BUTTON102, &CbeamStabilizerDlg::OnBnClickedButton102)
+	ON_BN_CLICKED(IDC_BUTTON82, &CbeamStabilizerDlg::OnBnClickedButton82)
+	ON_BN_CLICKED(IDC_BUTTON99, &CbeamStabilizerDlg::OnBnClickedButton99)
+	ON_NOTIFY(TCN_SELCHANGE, IDC_TAB1, &CbeamStabilizerDlg::OnTcnSelchangeTab1)
+	ON_BN_CLICKED(IDC_BUTTON23, &CbeamStabilizerDlg::OnBnClickedButton23)
+	ON_BN_CLICKED(IDC_BUTTON83, &CbeamStabilizerDlg::OnBnClickedButton83)
+	ON_BN_CLICKED(IDC_BUTTON31, &CbeamStabilizerDlg::OnBnClickedButton31)
+	ON_BN_CLICKED(IDC_BUTTON88, &CbeamStabilizerDlg::OnBnClickedButton88)
+	ON_BN_CLICKED(IDC_BUTTON103, &CbeamStabilizerDlg::OnBnClickedButton103)
+	ON_BN_CLICKED(IDC_BUTTON_2MEASUREINFO, &CbeamStabilizerDlg::OnBnClickedButton2measureinfo)
+	ON_BN_CLICKED(IDC_BUTTONMTA, &CbeamStabilizerDlg::OnBnClickedButtonmta)
+	ON_BN_CLICKED(IDC_BUTTON104, &CbeamStabilizerDlg::OnBnClickedButton104)
+	END_MESSAGE_MAP()
 
 // CbeamStabilizerDlg message handlers
 #include <Shlwapi.h>  // PathRemoveFileSpec
@@ -2860,6 +2864,10 @@ CString CbeamStabilizerDlg::SaveImageAndSpecVer0622()
 
 void CbeamStabilizerDlg::OnTimer(UINT_PTR nIDEvent)
 {
+	if (nIDEvent == AGENT_SNAPSHOT_TIMER) {
+		m_agentServer.UpdateSnapshot(BuildAgentSnapshot());
+		return;
+	}
 	if (nIDEvent == m_TimerDelayID) {
 		if (m_delayStage_COM.IsMoving()) {
 			updateDelayPosition();
@@ -2922,6 +2930,7 @@ void CbeamStabilizerDlg::OnTimer(UINT_PTR nIDEvent)
 		if (dcfinished && tdcfinished) {
 			if (ticks < 0) {
 				KillTimer(3);
+				ticks = 40;
 				m_pagePSHGParams.updateStatus(0);
 			}
 			
@@ -2943,7 +2952,8 @@ void CbeamStabilizerDlg::OnTimer(UINT_PTR nIDEvent)
 		float temp = 0;
 
 		GetTemperatureF(&temp);
-
+		m_andor_temperature_c = temp;
+		m_andor_temperature_valid = true;
 		CString str;
 		str.Format(L"Temperature: %.2f °C", temp);
 		if (m_andorParams.enable_change == 1) {
@@ -3411,6 +3421,23 @@ BOOL CbeamStabilizerDlg::OnInitDialog()
 	SetIcon(m_hIcon, FALSE);		// Set small icon
 
 	// TODO: Add extra initialization here
+	HWND hwnd = GetSafeHwnd();
+	// 写命令：交给 UI 线程，像点按钮一样执行
+	m_agentServer.SetCommandSink([hwnd](std::shared_ptr<AgentCommand>* holder) {
+		return ::PostMessage(hwnd, WM_AGENT_COMMAND, 0, reinterpret_cast<LPARAM>(holder)) != FALSE;
+		});
+	// 停止：直接在服务器线程执行，内容和 Stop 按钮（OnBnClickedButton99）完全一样，UI 卡住时也能停
+	m_agentServer.SetEmergencyStop([this] {
+		SetEvent(m_hBatchStopEvent);
+		m_thread_integratedMeasurement_running.store(false);
+		});
+	std::string err;
+	CString tokenPath = GetExeDir() + L"\\agent_token.txt";
+	if (!m_agentServer.Start("127.0.0.1", 8765, std::string(CW2A(tokenPath, CP_UTF8)), &err)) {
+		TRACE("AgentServer not started: %s\n", err.c_str());   // 启动失败不影响采集软件运行
+	}
+	SetTimer(AGENT_SNAPSHOT_TIMER, 500, nullptr);
+
 	PSHG_LoadAndorROI();
 
 	InitializeStabilizerParams();
@@ -3649,6 +3676,8 @@ BOOL CbeamStabilizerDlg::OnInitDialog()
 	m_pagePumpPol.loadConfigs();
 	m_pagePumpPower.loadConfigs();
 
+	LoadScanOrder();     // 从文件读 m_coding_index；没有文件或内容不对，就保留代码里的默认值
+	FillOrderList();
 
 
 	m_hBatchStopEvent = CreateEvent(
@@ -4027,7 +4056,9 @@ void CbeamStabilizerDlg::SaveAndorConfigs()
 void CbeamStabilizerDlg::OnDestroy()
 {
 	//AfxMessageBox(L"Des");
-	CDialogEx::OnDestroy();
+	KillTimer(AGENT_SNAPSHOT_TIMER);
+	m_agentServer.Stop();      
+	
 	
 	if (m_measureInfo.hardwareConnection[0]) ShutDown();
 	StopThreads_Ang();
@@ -4049,7 +4080,7 @@ void CbeamStabilizerDlg::OnDestroy()
 		KIM_Close(CT2A(serial_cs));
 		m_connected = FALSE;
 	}
-	
+	CDialogEx::OnDestroy();
 }
 
 //------------------------------------Camera Functions------------------------------------
@@ -6344,7 +6375,8 @@ void CbeamStabilizerDlg::OnBnClickedButton21()
 	// TODO: Add your control notification handler code here
 	if (m_measureInfo.hardwareConnection[0])
 	{
-		ShutDown();          
+		ShutDown();
+		m_andor_temperature_valid = false;
 		m_andor_connected = false;
 		SetDlgItemText(IDC_BUTTON21, _T("connect"));
 		m_measureInfo.hardwareConnection[0] = false;
@@ -7994,6 +8026,18 @@ void CbeamStabilizerDlg::OnBnClickedButton7()
 		AfxMessageBox(L"Please start beam stabilizer first (or disable follow_stabilizer).");
 		return;
 	}
+
+	std::array<int, 7> order;
+	for (int i = 0; i < 7; ++i) order[i] = (int)m_orderList.GetItemData(i);
+	CString err;
+	if (!ApplyScanOrder(order, err)) {
+		AfxMessageBox(err);      // 用户点击开始时弹框没问题；Agent 走的是另一条路径
+		FillOrderList();         // 把列表恢复成当前有效的顺序
+		return;
+	}
+	m_orderList.EnableWindow(FALSE);   // 运行中锁住列表
+
+
 	if (m_measureInfo.loop) {
 		m_loop_enabled = true;
 	}
@@ -8488,7 +8532,7 @@ void CbeamStabilizerDlg::OnBnClickedButton30()
 	}
 	else {
 		m_montana_atsm.CancelRamp();
-		m_montana_atsm.DisableAutoControlAsync();
+		//m_montana_atsm.DisableAutoControlAsync();
 		KillTimer(11);
 		SetDlgItemText(IDC_BUTTON30, L"resume");
 		m_measureInfo.hardwareConnection[9] = false;
@@ -8502,12 +8546,12 @@ void CbeamStabilizerDlg::OnBnClickedButton87()
 	// TODO: Add your control notification handler code here
 	if (m_measureInfo.hardwareConnection[9]) {
 		if (m_isAutoEnabled) {
-			m_montana_atsm.DisableAutoControlAsync();
+			//m_montana_atsm.DisableAutoControlAsync();
 			SetDlgItemText(IDC_BUTTON87, L"enable Auto Ctrl");
 		}
 		else {
 			m_pageMontana.saveConfigs();
-			m_montana_atsm.EnableAutoControlAsync(m_montanaParams.target_temperature);
+			//m_montana_atsm.EnableAutoControlAsync(m_montanaParams.target_temperature);
 			SetDlgItemText(IDC_BUTTON87, L"disable Auto Ctrl");
 		}
 	}
@@ -9144,4 +9188,91 @@ void CbeamStabilizerDlg::OnBnClickedButton104()
 	OnBnClickedButton99();
 	::Sleep(1000);
 	CDialogEx:OnOK();
+}
+
+// pos[a] = 轴 a 排在第几位（0 = 最外层），也就是 m_coding_index 的格式
+bool CbeamStabilizerDlg::ValidateCodingIndex(const int pos[AX_COUNT], CString& err) const
+{
+	bool seen[AX_COUNT] = {};
+	for (int a = 0; a < AX_COUNT; ++a) {
+		if (pos[a] < 0 || pos[a] >= AX_COUNT || seen[pos[a]]) {
+			err = L"Scan order must be a permutation of all axes";
+			return false;
+		}
+		seen[pos[a]] = true;
+	}
+	if (pos[AX_PSHG_TYPE] > pos[AX_PSHG_ANGLE]) {
+		err = L"PSHG co/cross must be outside (above) PSHG angle";
+		return false;
+	}
+	return true;
+}
+
+// order[p] = 第 p 位（从外到内）放的是哪个轴，也就是列表里从上到下的顺序
+bool CbeamStabilizerDlg::ApplyScanOrder(const std::array<int, AX_COUNT>& order, CString& err)
+{
+	if (m_thread_integratedMeasurement_running.load()) {
+		err = L"Batch is running, scan order cannot be changed";
+		return false;
+	}
+	int pos[AX_COUNT];
+	for (int a = 0; a < AX_COUNT; ++a) pos[a] = -1;
+	for (int p = 0; p < AX_COUNT; ++p) {
+		int a = order[p];
+		if (a < 0 || a >= AX_COUNT || pos[a] != -1) {
+			err = L"Scan order must be a permutation of all axes";
+			return false;
+		}
+		pos[a] = p;
+	}
+	if (!ValidateCodingIndex(pos, err)) return false;
+
+	for (int a = 0; a < AX_COUNT; ++a) m_coding_index[a] = pos[a];
+	SaveScanOrder();
+	return true;
+}
+
+std::array<int, AX_COUNT> CbeamStabilizerDlg::OrderFromCodingIndex() const
+{
+	std::array<int, AX_COUNT> order;
+	for (int a = 0; a < AX_COUNT; ++a) order[m_coding_index[a]] = a;
+	return order;
+}
+
+void CbeamStabilizerDlg::FillOrderList()
+{
+	static const wchar_t* names[AX_COUNT] = { L"Temperature", L"Magnetic", L"Time resolve",
+		L"PSHG iteration", L"PSHG co/cross", L"PSHG angle", L"Pump" };
+	std::array<int, AX_COUNT> order = OrderFromCodingIndex();
+	m_orderList.ResetContent();
+	for (int p = 0; p < AX_COUNT; ++p) {
+		int idx = m_orderList.InsertString(-1, names[order[p]]);   // 不受 LBS_SORT 影响
+		m_orderList.SetItemData(idx, order[p]);
+	}
+}
+
+void CbeamStabilizerDlg::LoadScanOrder()
+{
+	CStdioFile f;
+	if (!f.Open(GetExeDir() + L"\\scanOrder.txt", CFile::modeRead | CFile::typeText)) return;
+	CString line; f.ReadString(line); f.Close();
+
+	int v[AX_COUNT];
+	if (swscanf_s(line, L"%d,%d,%d,%d,%d,%d,%d",
+		&v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]) != AX_COUNT) return;
+	CString err;
+	if (!ValidateCodingIndex(v, err)) return;          // 文件内容不对，就保留默认顺序
+	for (int a = 0; a < AX_COUNT; ++a) m_coding_index[a] = v[a];
+}
+
+void CbeamStabilizerDlg::SaveScanOrder()
+{
+	CStdioFile f;
+	if (!f.Open(GetExeDir() + L"\\scanOrder.txt",
+		CFile::modeCreate | CFile::modeWrite | CFile::typeText)) return;
+	CString s;
+	s.Format(L"%d,%d,%d,%d,%d,%d,%d", m_coding_index[0], m_coding_index[1], m_coding_index[2],
+		m_coding_index[3], m_coding_index[4], m_coding_index[5], m_coding_index[6]);
+	f.WriteString(s);
+	f.Close();
 }
