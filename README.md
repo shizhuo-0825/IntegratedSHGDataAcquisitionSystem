@@ -375,17 +375,6 @@ The cryostat's automatic temperature control (PID) can no longer be switched off
 
 The software is supplied for research use in an appropriately supervised laboratory environment. Its presence in a repository does not certify safety or compatibility with arbitrary equipment.
 
-## Known limitations
-
-- **Laboratory-specific build paths:** the `.vcxproj` file contains absolute paths for several SDKs and libraries.
-- **Vendor dependency:** successful operation requires matching drivers, libraries, and connected hardware.
-- **Windows/MFC dependency:** the application is not designed as a cross-platform package.
-- **Centralized orchestration:** a substantial amount of UI and experiment logic resides in `beamStabilizerDlg.cpp`; extensions should be tested carefully for interactions between measurement modes.
-- **Agent commands share the UI thread.** While the UI thread is busy (for example during a magnet move, which runs on it), agent commands wait and may be abandoned after 5 s, and the snapshot is reported as stale.
-- **Manual vs. batch polarizer direction:** manual polarizer moves (buttons and agent) do not apply `rotation_dir`; batch moves do.
-- **Hardware-dependent validation:** a repository-only review cannot establish which modes are currently operational on the original experimental apparatus.
-- **Database coupling:** data files and `database.csv` provide the acquisition-side output; the local agent interface provides control and status only. Integration with the database manager should be tested against its actual importer.
-
 ## Extending the application
 
 For a new instrument, a practical approach is to add a communication wrapper, define connection/disconnection and error handling, expose the necessary controls through the relevant dialog, and integrate device readiness checks into the appropriate measurement workflow. Keep device-specific calibration and port settings separate from general measurement metadata where possible.
