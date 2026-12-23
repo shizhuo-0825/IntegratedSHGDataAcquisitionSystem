@@ -4,7 +4,7 @@
 
 This project brings experimental instrument control, measurement sequencing, camera acquisition, beam monitoring, data processing, and measurement metadata into a single desktop application. It was developed for a specific laboratory setup and is intended to be adapted to the instruments, wiring, optical geometry, and safety procedures of the laboratory in which it is deployed.
 
-> **Project scope:** This repository contains the **acquisition-side application**. It is designed to complement a separate experimental database management system. The acquisition application generates measurement files and associated metadata; it should not be confused with the database management application itself. No direct database-server integration is claimed here.
+> **Project scope:** This repository contains the **acquisition-side application**. It complements a separate experimental database manager ([Database-Manager-for-labs](https://github.com/shizhuo-0825/Database-Manager-for-labs)). The acquisition application generates measurement files and metadata, and exposes a **local, token-protected HTTP interface** through which the database manager's AI agent can read the acquisition state and, when explicitly allowed, operate the experiment. There is no shared database or database-server connection between the two applications.
 
 ## Features
 
@@ -13,15 +13,16 @@ This project brings experimental instrument control, measurement sequencing, cam
 The application provides a central MFC-based interface for coordinating several experimental subsystems:
 
 - **Andor camera acquisition:** camera configuration, exposure/acquisition operations, ROI selection, binning, and image export.
-- **Polarization-resolved SHG:** configurable polarization-related measurement parameters and motorized polarization control.
+- **Polarization-resolved SHG:** configurable polarization-related measurement parameters and motorized polarizer/analyzer control.
 - **Beam stabilization and monitoring:** image-based beam processing and interfaces for motorized beam-position adjustment.
 - **Spatial mapping:** configurable mapping parameters and motor-controlled positioning.
-- **Pump–probe experiments:** pump polarization and power controls, delay-stage integration, and time-resolved measurement settings.
-- **Environmental and field-dependent measurements:** interfaces for temperature-dependent and magnetic-field-dependent experiments.
+- **Pump–probe experiments:** pump power and pump polarization control (one shared motor), delay-stage integration, and time-resolved measurement settings.
+- **Environmental and field-dependent measurements:** temperature control through the Montana cryostat (ATSM) and magnetic-field control.
 - **Lock-in measurements:** communication with a lock-in instrument and acquisition of X/Y readings.
 - **Shutter control:** integration of electronically controlled optical shutters into measurement sequences.
 - **Batch measurement workflows:** coordinated acquisition routines with measurement status updates and configurable experimental conditions.
-- **Mixed-radix scanning:** multi-parameter scans with carry-based progression, disabled-dimension skipping, channel-dependent angular scan lengths, and source-configurable scan priority (`m_coding_index` in `beamStabilizerDlg.h`; not yet exposed in the GUI).
+- **Mixed-radix scanning:** multi-parameter scans with carry-based progression, disabled-dimension skipping, channel-dependent angular scan lengths, and a **scan order that can be rearranged in the GUI** (drag-and-drop list on the main dialog).
+- **Local agent interface:** a loopback-only HTTP API for status queries, parameter changes, scan order, single measurements, instrument moves, and batch start/stop, gated by an on-screen "Allow agent control" switch (see [Local agent interface](#local-agent-interface)).
 
 These capabilities are present in the source code, but their availability in a particular installation depends on connected hardware, vendor drivers, and the configured experiment.
 
@@ -43,7 +44,8 @@ These capabilities are present in the source code, but their availability in a p
 | Operating system | Windows |
 | Computer vision and image processing | OpenCV |
 | Camera interface | Andor SDK 2 |
-| Motion and instrument interfaces | Thorlabs Motion Control libraries, Newport SMC100 interface, SC10 command library, and other device-specific communication modules |
+| Motion and instrument interfaces | Thorlabs Motion Control (Kinesis) libraries, Newport SMC100 interface, SC10 command library, and other device-specific communication modules |
+| Local agent interface | [cpp-httplib](https://github.com/yhirose/cpp-httplib) 0.18.3 and [nlohmann/json](https://github.com/nlohmann/json) 3.11.3 (both header-only, MIT) |
 | Optional plot generation | Python, NumPy, Matplotlib; SciencePlots for optional plot styling |
 | Measurement output | `.asc`, `.raw`, `.csv`, and processing-dependent plot/image files |
 
@@ -78,11 +80,19 @@ These capabilities are present in the source code, but their availability in a p
 ├── CryoATSM.cpp/.h                # Cryogenic instrument communication
 ├── CANC300COM.cpp/.h              # ANC300 communication
 │
+├── AgentServer.cpp/.h             # Local HTTP server (no MFC, no precompiled header)
+├── AgentSnapshot.cpp              # Builds the read-only status snapshot (UI thread)
+├── AgentCommands.cpp              # Executes agent commands on the UI thread
+├── AgentLastMeasurement.h         # Result of the most recent measurement point
+├── httplib.h, json.hpp            # Third-party header-only libraries (MIT)
+│
 ├── config/                        # Example local parameter/ROI files
 ├── icons/                         # Status icon assets
 ├── libsAndDlls/                   # Bundled device interface libraries
 └── plot_results.py                # Python scientific plotting helper
 ```
+
+Files created at run time next to the executable: `scanOrder.txt` (saved scan order), `agent_token.txt` (access token, deleted on exit), and `agent_log.txt` (audit log of agent commands).
 
 This tree highlights the principal files rather than listing every dialog, parameter class, or resource.
 
@@ -104,7 +114,7 @@ The seven logical dimensions configured in `initialize_coding()` are:
 | 5 | SHG polarization angle | Angular binning or full-round position sequence |
 | 6 | Pump setting | Scanned pump power or pump polarization, depending on pump type |
 
-The table shows the *logical* dimensions. Their actual positions in the counter are determined by `m_coding_index`, so scan priority is not inherently tied to the order in this table. Disabled dimensions are marked with `-1` and excluded from counting.
+The table shows the *logical* dimensions. Their positions in the counter are determined by `m_coding_index`, so scan priority is not tied to the order in this table. Disabled dimensions are marked with `-1` and excluded from counting.
 
 ### How the counter works
 
@@ -118,7 +128,7 @@ state = [d0, d1, ..., dk]
 0 <= di < ri
 ```
 
-The least-significant enabled digit advances first. When it reaches its configured limit, it resets to zero and carries into the next enabled digit. A dimension with at most one state does not need to be incremented. When no further carry is possible, the scan is complete.
+The counter advances from its **last** position: the digit at the highest counter position changes fastest. When it reaches its limit, it resets to zero and carries into the next enabled digit toward position 0. A dimension with at most one state does not need to be incremented. When no further carry is possible, the scan is complete.
 
 For illustration, a three-dimensional scan with **2 magnetic-field settings**, **3 polarization angles**, and **2 pump settings**, ordered from slowest to fastest, visits:
 
@@ -130,28 +140,34 @@ For illustration, a three-dimensional scan with **2 magnetic-field settings**, *
            -> (1, 0, 0) -> ... -> (1, 2, 1)
 ```
 
-This is a **conceptual example**, not a claim that the application uses this particular dimension ordering by default.
+This is a **conceptual example**, not the default ordering.
 
-### Configurable scan priority (source-level)
+### Scan order (GUI)
 
-The **scan order is configurable in the C++ header**, although this setting is **not currently exposed in the graphical user interface**. In `beamStabilizerDlg.h`, the array `m_coding_index` maps each logical experimental dimension to its position in the mixed-radix counter:
+`m_coding_index` maps each logical dimension to its counter position (`0` = outermost, slowest-changing):
 
 ```cpp
 // Logical dimensions: temperature, magnetic field, delay,
 // repetition, polarization channel, SHG angle, pump setting
-int m_coding_index[7] = { 1, 0, 6, 3, 4, 5, 2 };
+int m_coding_index[7] = { 1, 0, 6, 3, 4, 5, 2 };   // built-in default
 ```
 
-For this configuration, the counter positions from least significant (fastest-changing) to most significant (slowest-changing) are:
+With this default, the order from **slowest to fastest** is:
 
 ```text
 Magnetic field -> Temperature -> Pump setting -> Repetition
                -> Polarization channel -> SHG angle -> Delay
 ```
 
-The order above describes **counter priority**, not necessarily physical speed: instrument settling and acquisition timing are handled separately. Changing the permutation of `m_coding_index` in the header and rebuilding the application changes the scheduling hierarchy without rewriting the scan routines. Each logical dimension must map to a **unique counter position from 0 to 6**; duplicated or out-of-range indices would invalidate the mapping. A commented-out alternative ordering is also present in the source.
+The order is shown on the main dialog as a drag-and-drop list (`CDragListBox`), **top = outermost (slowest)**. To change it, drag the rows; the new order is validated and applied when a batch is started, saved to `scanOrder.txt` next to the executable, and loaded again on the next start. The list is locked while a batch is running.
 
-This is a **developer-configurable** feature, not a runtime GUI control. Users should not expect to reorder scan axes from the current interface.
+Validation (`ValidateCodingIndex` / `ApplyScanOrder`) requires:
+
+- every dimension appears exactly once (positions 0–6 form a permutation);
+- the **polarization channel is outside (above) the SHG angle**, because the number of angle steps depends on the current channel (see below);
+- the order cannot be changed while a batch is running.
+
+The order describes **counter priority**, not physical speed. Putting slow axes such as temperature on an inner level is allowed but multiplies their settling time.
 
 ### Conditional radix for polarization channels
 
@@ -174,8 +190,79 @@ The relevant implementation entry points are:
 - `integrationMeasurement_coding_addOne()` — advance the state with skip and carry rules, including channel-dependent angle limits.
 - `DoNextStep()` — apply a selected scan state to the relevant instrument.
 - `ThreadFunc_intergratedMeasurement()` — orchestrate the integrated acquisition workflow.
+- `ApplyScanOrder()` / `FillOrderList()` — validate, apply and display the scan order.
 
-**Why this matters:** Adding or combining experimental dependencies does not require a separate hard-coded nested-loop structure for each measurement combination. The scanning logic can coordinate heterogeneous instruments while preserving a single representation of the measurement state. This is an architectural property of the implementation, not a claim of fully hardware-independent operation.
+**Why this matters:** Adding or combining experimental dependencies does not require a separate hard-coded nested-loop structure for each measurement combination. The scanning logic can coordinate heterogeneous instruments while preserving a single representation of the measurement state.
+
+### Pump: one motor, two meanings
+
+Pump power and pump polarization share **one motor**. `pump_type` on the measurement page selects how it is used: `0` power dependence, `1` polarization dependence, `2` static, `3` no pump.
+
+- **Power mode:** angle measured from `absPosition[0]`; power and angle are converted with the power calibration `P = Pmin + (Pmax − Pmin)·|sin³(θ − θmin)|` (`CPumpPower::angleToPow` / `powToAngle`).
+- **Polarization mode:** angle measured from `absPosition[1]`.
+- `database.csv` records the motor-derived value for the scanned quantity and the manually entered value for the other one.
+
+## Local agent interface
+
+The application can be driven by an AI agent running in the companion database manager on the **same computer**. The interface is designed so that the agent does exactly what a person could do with the GUI, through the same code paths, and nothing more.
+
+### Architecture
+
+```text
+Database manager (C#/WPF, AI agent)
+        |  HTTP on 127.0.0.1:8765, "Authorization: Bearer <token>"
+        v
+AgentServer  (own threads, no MFC)
+   |-- GET   -> reads the latest snapshot (pushed by the UI thread every 500 ms)
+   |-- POST  -> wraps the request, PostMessage(WM_AGENT_COMMAND) to the UI thread,
+   |            waits with a timeout for the result
+   '-- stop  -> SetEvent + atomic flag directly on the server thread
+        |
+        v
+CbeamStabilizerDlg (UI thread)
+   fills the page fields, then calls the same Save / Move / Start handler as the button
+```
+
+Design rules:
+
+- **The server never touches MFC objects, controls, or hardware.** All writes run on the UI thread, so they cannot race with timers, button handlers, or serial-port access that already happens there.
+- **The UI thread never waits for the server.** The server waits for the UI thread, never the other way round, so the two cannot deadlock.
+- **A timeout means "not executed".** If the UI thread has not *started* a command within 5 s, the command is abandoned and will never run. If it started but has not finished within 30 s more, the reply says the result is unknown.
+- **Stop does not depend on the UI thread.** It only sets the batch stop event and an atomic flag, which is safe from any thread.
+- **The snapshot reads cached values only** (no serial, SDK, or HTTP calls) and never shows a message box.
+- **No mutex on the application side.** Andor results are written and read on the UI thread only; DRR results, which may be written by the measurement thread, use `std::atomic` fields with a version counter so readers never mix values from two points.
+
+### Endpoints
+
+| Request | Purpose | Runs on |
+| --- | --- | --- |
+| `GET /api/v1/ping` | Server information and available snapshot sections | server |
+| `GET /api/v1/status[/section]` | Snapshot: `meta`, `batch`, `measure_info`, `devices`, `params`, `last_measurement` | server |
+| `POST /api/v1/params` | Change measurement parameters (sample info, Andor exposure/gain, PSHG, temperature/magnetic/delay/pump scans) | UI |
+| `POST /api/v1/scan_order` | Set the scan order (all seven axes, outer to inner) | UI |
+| `POST /api/v1/single_measurement` | One point with the current parameters, like the "Single Measurement" button | UI |
+| `POST /api/v1/move` | Move one instrument: polarizers, pump (power or polarization), temperature, magnet, delay stage | UI |
+| `POST /api/v1/batch/start` | Start a batch after the same checks as the Start button | UI |
+| `POST /api/v1/batch/stop` | Stop the running batch after the current step | server |
+
+Every snapshot carries `snapshot_age_ms` and `stale` (true when older than 3 s, e.g. while the UI thread is busy). For devices that are not connected, the snapshot shows last known or configured values rather than live readings.
+
+### Safety and access control
+
+- **Loopback only.** The server binds `127.0.0.1` with an exclusive bind (`SO_EXCLUSIVEADDRUSE`), so other computers cannot connect and other local programs cannot take over the port.
+- **Per-session token.** A random 256-bit token is written to `agent_token.txt` next to the executable at start-up and deleted on exit. Requests without it are refused. No CORS headers are sent.
+- **Human switch.** Every command that changes something requires the **"Allow agent control"** checkbox on the main dialog (off by default). Stop is always allowed.
+- **Checks before acting.** Commands are refused while a batch is running, when the device is not connected, while a motor is still moving or a temperature ramp is running, when the pump mode does not match the request, or when the camera is acquiring (for exposure/gain changes).
+- **Hard limits.** Numeric targets are checked against the `LIMITS` block at the top of `AgentCommands.cpp` (temperature, field, delay position, power, exposure, gain, ramp rate, …). The agent cannot change them. **These values must be set for each setup before use.**
+- **All-or-nothing parameter changes.** If any field in a request is invalid, nothing is changed and every problem is listed.
+- **Audit log.** Every command is appended to `agent_log.txt` with time, command, status, request, and result.
+
+### Building the agent interface
+
+- Compile `AgentServer.cpp` **without the precompiled header** (C/C++ → Precompiled Headers → Not Using). It must not include MFC headers, because cpp-httplib requires `<winsock2.h>`. `AgentSnapshot.cpp` and `AgentCommands.cpp` use the normal precompiled header.
+- `ws2_32.lib` is linked automatically by `httplib.h`.
+- With SDL checks enabled, add `_CRT_SECURE_NO_WARNINGS;_WINSOCK_DEPRECATED_NO_WARNINGS` to `AgentServer.cpp` only, if needed.
+- The snapshot can be extended by adding fields in `BuildAgentSnapshot()`; only read values already held in memory there.
 
 ## Experimental workflow
 
@@ -183,13 +270,13 @@ A typical measurement follows this general sequence:
 
 1. **Connect instruments.** Initialize the camera and the motor, shutter, lock-in, cryogenic, magnetic, or other devices needed for the selected measurement.
 2. **Configure the experiment.** Enter sample/measurement metadata and select the measurement type and relevant dependencies.
-3. **Configure acquisition.** Set camera acquisition parameters, ROI/binning, polarization settings, mapping parameters, or other scan conditions as applicable.
-4. **Check instrument readiness.** The application includes measurement-mode-dependent connection checks; verify device status and physical interlocks before initiating motion or illumination.
+3. **Configure acquisition.** Set camera acquisition parameters, ROI/binning, polarization settings, mapping parameters, scan order, or other scan conditions as applicable.
+4. **Check instrument readiness.** The application includes measurement-mode-dependent connection checks; verify device status and physical interlocks before initiating motion or illumination. A single measurement is a quick way to check signal level and saturation.
 5. **Run acquisition.** The relevant measurement routine coordinates instrument operations and captures data.
 6. **Save and process results.** Camera data and experiment metadata are written to the selected output location. Image-processing and plotting functions may be used for additional analysis.
-7. **Manage acquired data.** Use the companion database management system for downstream organization and retrieval, according to that system's supported import workflow.
+7. **Manage acquired data.** Use the companion database manager for downstream organization and retrieval.
 
-The exact controls and ordering depend on the selected measurement mode and laboratory configuration.
+Steps 2–5 can also be carried out by the database manager's agent through the [local agent interface](#local-agent-interface) when "Allow agent control" is checked.
 
 ## Building
 
@@ -211,9 +298,10 @@ The repository includes some vendor DLLs, headers, and import libraries under `l
 2. Select an appropriate **x64** configuration and install the toolset requested by that configuration, or retarget it to an installed compatible toolset.
 3. Open **Project Properties** and replace hard-coded absolute paths with the actual local locations of the OpenCV, Andor, and vendor SDK headers and libraries.
 4. Check **C/C++ → Additional Include Directories**, **Linker → General → Additional Library Directories**, and **Linker → Input → Additional Dependencies**.
-5. Ensure that required runtime DLLs are available beside the executable or on the Windows DLL search path. Keep Debug/Release and x86/x64 binaries consistent.
-6. Build the solution. Resolve any remaining SDK/API-version differences against the installed vendor packages.
-7. Configure instrument ports, device identifiers, working directories, and calibration parameters for your setup **before operating physical hardware**.
+5. Make sure `AgentServer.cpp` is set to **Not Using Precompiled Headers** (see [Building the agent interface](#building-the-agent-interface)).
+6. Ensure that required runtime DLLs are available beside the executable or on the Windows DLL search path. Keep Debug/Release and x86/x64 binaries consistent.
+7. Build the solution. Resolve any remaining SDK/API-version differences against the installed vendor packages.
+8. Configure instrument ports, device identifiers, working directories, calibration parameters, and the agent `LIMITS` for your setup **before operating physical hardware**.
 
 **Important:** Paths found in the project file are original development-machine paths, not portable installation defaults. Do not copy them blindly. A successful compilation does not establish that the application is ready to control a different experimental setup.
 
@@ -236,13 +324,13 @@ The acquisition code includes a workflow that creates a timestamped acquisition 
 └── <acquisition-name>.raw
 ```
 
-- **`.asc`**: a text representation of the acquired camera frame. In the inspected saving routine, each row begins with its row index, followed by tab-separated pixel values.
+- **`.asc`**: a text representation of the acquired camera frame. In the saving routine, each row begins with its row index, followed by tab-separated pixel values.
 - **`.raw`**: saved through the Andor SDK's `SaveAsRaw` function. Treat it as a camera/vendor-format output rather than assuming it is a generic flat binary array.
 - **`database.csv`**: an append-oriented measurement index. The saving routine writes a header when the file does not exist and appends subsequent records generated by `GetSaveInfo(...)`.
 
 Depending on the active measurement configuration, filenames may include suffixes such as `_Pump...deg`, `_timedelay...ps`, or `_mag...mT`. These are descriptive filename annotations, **not** a substitute for the structured metadata.
 
-**Data compatibility note:** The exact CSV column definitions and import expectations should be checked against `GetSaveInfo(...)` and the companion database manager before changing the output schema. The README does not assume that the two applications share a live database connection.
+**Data compatibility note:** The exact CSV column definitions should be checked against `GetSaveInfo(...)` and the companion database manager's importer before changing the output schema.
 
 ## Configuration
 
@@ -254,9 +342,9 @@ The `config/` directory includes example configuration/ROI files, including:
 - `PSHG_roi.txt`
 - `PSHG_roiB.txt`
 
-Additional configuration files are also referenced by application code, including mapping and beam-stabilization settings. Some are generated or read relative to runtime directories. Confirm the executable's working directory and the application's expected configuration paths when deploying it.
+Additional configuration files are also referenced by application code, including mapping, beam-stabilization, pump, and scan-order (`scanOrder.txt`) settings. Some are generated or read relative to runtime directories. Confirm the executable's working directory and the application's expected configuration paths when deploying it.
 
-**Do not reuse another setup's motor calibration, camera ROI, stage limits, shutter states, or magnetic-field settings without verification.**
+**Do not reuse another setup's motor calibration, camera ROI, stage limits, shutter states, magnetic-field settings, or agent limits without verification.**
 
 ## Code architecture
 
@@ -265,6 +353,7 @@ The codebase is organized primarily around a central MFC dialog and device-/feat
 - **UI and coordination:** `CbeamStabilizerDlg` contains the main interface, event handlers, mixed-radix scan state, measurement orchestration, timer callbacks, and acquisition-related control logic.
 - **Experiment configuration:** dialog classes such as `CMeasureInfo`, `CAndorParams`, `CPSHGParams`, `CMappingParams`, and `CDataProcessingParams` expose parameter configuration.
 - **Instrument communication:** classes such as `DelayStageCom`, `LockinCom`, `MagnetCom`, `CANC300COM`, and `CryoATSM` encapsulate parts of the hardware interface.
+- **Agent interface:** `AgentServer` (transport, authentication, command hand-off), `AgentSnapshot.cpp` (status), and `AgentCommands.cpp` (validated commands executed on the UI thread).
 - **Data processing:** `DataProcessingModule` provides image loading/preprocessing, center and band calculations, ROI calibration, and plotting-related operations.
 - **Scientific plotting:** `plot_results.py` supports rendering annotated camera images and processed plots.
 
@@ -278,50 +367,43 @@ This software operates laboratory hardware. Before running a measurement:
 - Confirm shutter polarity and default state; never rely on a GUI indicator as a substitute for a physical laser safety interlock.
 - Check camera exposure and optical power limits.
 - Confirm cryogenic and magnetic-system limits and the applicable vendor operating procedures.
+- Set the agent `LIMITS` in `AgentCommands.cpp` for your setup, and leave "Allow agent control" unchecked unless the agent is meant to act.
 - Test newly configured device interfaces with low-risk, supervised movements and measurements.
 - Back up raw data and metadata before changing acquisition or file-format logic.
 
+The cryostat's automatic temperature control (PID) can no longer be switched off from this application; ramps enable it themselves. Use the Montana's own interface if it must be disabled.
+
 The software is supplied for research use in an appropriately supervised laboratory environment. Its presence in a repository does not certify safety or compatibility with arbitrary equipment.
-
-## Known limitations
-
-- **Laboratory-specific build paths:** the `.vcxproj` file contains absolute paths for several SDKs and libraries.
-- **Vendor dependency:** successful operation requires matching drivers, libraries, and connected hardware.
-- **Windows/MFC dependency:** the application is not designed as a cross-platform package.
-- **Centralized orchestration:** a substantial amount of UI and experiment logic resides in `beamStabilizerDlg.cpp`; extensions should be tested carefully for interactions between measurement modes.
-- **Hardware-dependent validation:** a repository-only review cannot establish which modes are currently operational on the original experimental apparatus.
-- **Database coupling:** data files and `database.csv` provide an acquisition-side output; integration with a separate manager should be documented and tested against that manager's actual import format.
 
 ## Extending the application
 
 For a new instrument, a practical approach is to add a communication wrapper, define connection/disconnection and error handling, expose the necessary controls through the relevant dialog, and integrate device readiness checks into the appropriate measurement workflow. Keep device-specific calibration and port settings separate from general measurement metadata where possible.
 
-For a new measurement mode, review `CMeasureInfo`, the measurement-mode readiness checks in `beamStabilizerDlg.cpp`, the acquisition sequencing code, and `GetSaveInfo(...)` so that experimental conditions and saved metadata remain consistent. If the output schema changes, update and test the companion database management system's importer as well.
+To make a new operation available to the agent, add a command in `AgentCommands.cpp` that checks its preconditions first, then fills the page and calls the existing button handler, and add the new state to `BuildAgentSnapshot()`. Do not show message boxes in that path.
+
+For a new measurement mode, review `CMeasureInfo`, the measurement-mode readiness checks in `beamStabilizerDlg.cpp`, the acquisition sequencing code, and `GetSaveInfo(...)` so that experimental conditions and saved metadata remain consistent. If the output schema changes, update and test the companion database manager's importer as well.
 
 ## Relationship to the companion database manager
 
-The two applications serve different stages of the experimental data lifecycle:
+The two applications serve different stages of the experimental data lifecycle and run on the same computer:
 
 ```text
 Experimental instruments
+         ^
          |
-         v
-Integrated SHG Data Acquisition System
-  - instrument control
-  - measurement sequencing
-  - camera acquisition
-  - metadata recording
-         |
-         v
-Measurement files + database.csv
-         |
-         v
-Companion database management system
-  - downstream data organization
-  - indexing / retrieval (subject to its implementation)
+Integrated SHG Data Acquisition System  <---- local agent interface (127.0.0.1) ----+
+  - instrument control                        status, parameters, moves,           |
+  - measurement sequencing                    single measurement, batch start/stop  |
+  - camera acquisition                                                              |
+  - metadata recording                                                              |
+         |                                                                          |
+         v                                                                          |
+Measurement files + database.csv  ------------------------------------------>  Database manager
+                                                                                - import, indexing, retrieval
+                                                                                - AI agent (tool calling)
 ```
 
-This diagram describes their intended roles; it does not assert an automatic synchronization protocol or an implemented network API between the two repositories.
+The data path is file-based (`.asc`, `.raw`, `database.csv`); the agent interface carries control and status only.
 
 ## Contributing
 
@@ -329,8 +411,8 @@ Issues and pull requests are welcome, particularly for portability fixes, docume
 
 ## License
 
-**No license file was identified in the supplied repository snapshot.** Until a license is added, do not assume that the code or bundled third-party libraries may be redistributed or reused under an open-source license. Vendor SDK components remain subject to their respective licenses.
+**No license file was identified in this repository.** Until a license is added, do not assume that the code or bundled third-party libraries may be redistributed or reused under an open-source license. Vendor SDK components remain subject to their respective licenses. cpp-httplib and nlohmann/json are distributed under the MIT license.
 
 ## Acknowledgments
 
-The application uses interfaces and SDKs provided by laboratory instrument manufacturers, as well as OpenCV and the Python scientific computing ecosystem. Product and vendor names belong to their respective owners.
+The application uses interfaces and SDKs provided by laboratory instrument manufacturers, as well as OpenCV, cpp-httplib, nlohmann/json, and the Python scientific computing ecosystem. Product and vendor names belong to their respective owners.
