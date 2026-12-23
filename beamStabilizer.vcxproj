@@ -189,6 +189,7 @@
     </ResourceCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="AgentLastMeasurement.h" />
     <ClInclude Include="AgentServer.h" />
     <ClInclude Include="andorParams.h" />
     <ClInclude Include="AppMessage.h" />

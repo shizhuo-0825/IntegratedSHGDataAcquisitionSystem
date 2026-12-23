@@ -47,7 +47,7 @@
 #include "CMagnet.h"
 #include <map>
 #include "AgentServer.h"
-
+#include "AgentLastMeasurement.h"
 
 constexpr UINT WM_UPDATE_BATCH = WM_USER + 101;
 constexpr UINT WM_MOVE_POLARIZERS = WM_USER + 120;
@@ -668,4 +668,26 @@ public:
 		bool  m_andor_temperature_valid = false;
 		afx_msg LRESULT OnAgentCommand(WPARAM wParam, LPARAM lParam);
 		friend struct AgentCommandImpl;    // AgentCommands.cpp 需要访问页面和成员，又不想把 json.hpp 引入头文件
+
+	public:
+		void RecordAndorFrame(const long* img, int width, int height);   // 实现在 AgentSnapshot.cpp
+		void RecordAndorFile(const CString& path);
+		void RecordDrrPoint(double x, double y);
+	private:
+		std::atomic<unsigned long long> m_measSeq{ 0 };   // 只是一个序号，用 atomic 整数
+		AgentLastMeasurement m_lastAndor;                 // 普通变量，不加 atomic
+		AgentLastMeasurement m_pendingAndorStats;         // 普通变量
+		bool m_hasPendingAndorStats = false;              // 普通变量
+		AgentDrrSlot m_lastDrr;
+	public:
+		void OnAgentBatchStarted();      // 实现在 AgentSnapshot.cpp，都在 UI 线程调用
+		void OnAgentBatchRoundDone();
+		void OnAgentBatchEnded();
+	private:
+		AgentMotorEvents m_motorEvents;                        // 测量线程写：全部是 std::atomic
+		std::atomic<int> m_batchEndReason{ BatchEnd_None };    // 结束原因：在知道原因的地方设置
+		AgentBatchRecord m_batchRecord;                        // 只在 UI 线程读写
+		bool WaitPolarizersAt(int polIdx, int polTarget, int anaIdx, int anaTarget);
+		void LogMotorProblem(const wchar_t* what, int polIdx, int polTarget, int anaIdx, int anaTarget);
+		bool ReconnectPolarizer(int idx);
 };

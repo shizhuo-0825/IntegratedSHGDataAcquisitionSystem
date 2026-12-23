@@ -109,6 +109,9 @@ struct AgentServer::Impl
     std::map<std::string, std::string> sections;   // section name -> JSON text
     unsigned long long seq = 0;                    // increases on every update
     std::chrono::steady_clock::time_point updatedAt;
+    std::atomic<unsigned long long> snapSeq{ 0 };   // copy of seq readable without the lock
+    std::atomic<unsigned long long> eventSeq{ 0 };  // increases on every PublishEvent()
+    std::atomic<unsigned long long> eventSnap{ 0 }; // snapSeq at the time of the last event
 
     AgentServer::CommandSink sink;
     AgentServer::EmergencyStop emergencyStop;
@@ -215,7 +218,8 @@ bool AgentServer::Start(const std::string& host, int port, const std::string& to
     d.token = RandomToken();
 
     httplib::Server& s = d.server;
-    s.new_task_queue = [] { return new httplib::ThreadPool(2); };   // a couple of workers is plenty
+    // 4 workers: one may sit in a long-poll on /api/v1/events for up to 30 s; the others serve normal requests.
+    s.new_task_queue = [] { return new httplib::ThreadPool(4); };
 
     // Exclusive bind: no other process (or a second copy of this program) may listen on the
     // same port and receive the agent's requests. httplib's default sets SO_REUSEADDR and then
@@ -268,6 +272,51 @@ bool AgentServer::Start(const std::string& host, int port, const std::string& to
         SendJson(res, status, body);
     });
 
+    // ---- events: long-poll. GET /api/v1/events?after=<event_seq>&timeout_s=<1..30, default 25> ----
+    // Returns as soon as event_seq > after (with the first snapshot taken after that event),
+    // or after the timeout with "changed": false. Waits by sleeping, no lock.
+    s.Get("/api/v1/events", [&d](const httplib::Request& req, httplib::Response& res) {
+        unsigned long long after = 0;
+        int timeoutS = 25;
+        try {
+            if (req.has_param("after")) after = std::stoull(req.get_param_value("after"));
+            if (req.has_param("timeout_s")) timeoutS = std::stoi(req.get_param_value("timeout_s"));
+        }
+        catch (...) { SendError(res, 400, "bad_request", "after and timeout_s must be numbers"); return; }
+        if (timeoutS < 1) timeoutS = 1;
+        if (timeoutS > 30) timeoutS = 30;
+
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutS);
+        bool changed = false;
+        while (d.running.load() && std::chrono::steady_clock::now() < deadline) {
+            if (d.eventSeq.load() > after) { changed = true; break; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (changed) {   // wait (at most 2 s) for a snapshot taken after the event
+            auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (d.snapSeq.load() <= d.eventSnap.load() && std::chrono::steady_clock::now() < until)
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+
+        std::string b, m, l;
+        int st = d.Render("batch", b);
+        if (st != 200) { SendJson(res, st, b); return; }
+        d.Render("motor_events", m);
+        d.Render("last_measurement", l);
+        // Render() wraps each section; pull out just "data" by position: {"ok":true,...,"data":X}
+        auto dataOf = [](const std::string& r) {
+            size_t p = r.find(",\"data\":");
+            return p == std::string::npos ? std::string("null") : r.substr(p + 8, r.size() - p - 9);
+        };
+        std::ostringstream os;
+        os << "{\"ok\":true,\"changed\":" << (changed ? "true" : "false")
+           << ",\"event_seq\":" << d.eventSeq.load()
+           << ",\"data\":{\"batch\":" << dataOf(b)
+           << ",\"motor_events\":" << dataOf(m)
+           << ",\"last_measurement\":" << dataOf(l) << "}}";
+        SendJson(res, 200, os.str());
+    });
+
     // ---- commands: executed on the UI thread ----
     auto command = [&d](const char* name) {
         return [&d, name](const httplib::Request& req, httplib::Response& res) {
@@ -279,6 +328,8 @@ bool AgentServer::Start(const std::string& host, int port, const std::string& to
     s.Post("/api/v1/params", command("set_params"));
     s.Post("/api/v1/scan_order", command("set_scan_order"));
     s.Post("/api/v1/batch/start", command("start_batch"));
+    s.Post("/api/v1/single_measurement", command("single_measurement"));
+    s.Post("/api/v1/move", command("move"));
 
     // ---- stop: runs right here, does not depend on the UI thread ----
     s.Post("/api/v1/batch/stop", [&d](const httplib::Request&, httplib::Response& res) {
@@ -381,4 +432,11 @@ void AgentServer::UpdateSnapshot(std::map<std::string, std::string> sections)
     d.sections.swap(sections);
     d.updatedAt = std::chrono::steady_clock::now();
     ++d.seq;
+    d.snapSeq.store(d.seq);
+}
+
+void AgentServer::PublishEvent()
+{
+    m_impl->eventSnap.store(m_impl->snapSeq.load());
+    m_impl->eventSeq.fetch_add(1);
 }

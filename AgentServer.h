@@ -69,6 +69,11 @@ public:
     // Called from the UI thread. Each value must be a complete JSON value.
     void UpdateSnapshot(std::map<std::string, std::string> sections);
 
+    // Something the agent should hear about happened (batch ended, loop round done, motor
+    // reconnect/failure). Safe from any thread (one atomic increment). Clients waiting on
+    // GET /api/v1/events get an answer with the first snapshot taken after this call.
+    void PublishEvent();
+
     // ---- helpers for the UI-thread side of a command ----
     // Takes ownership of the posted holder. Returns nullptr if lParam is null.
     static std::shared_ptr<AgentCommand> TakeCommand(void* lParam);

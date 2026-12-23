@@ -1219,6 +1219,7 @@ LRESULT CbeamStabilizerDlg::movePolarizers(WPARAM wp, LPARAM lp) {
 LRESULT CbeamStabilizerDlg::updateUIinBatch(WPARAM wp, LPARAM lp) {
 	// wp = 10: probe shutter; 11: pump shutter; 12: Acquisition Timer; 13: Thread End, 14: update moving states: Moving, 15: Update Lockin
 	CString str;
+	bool wasRunning;
 	switch (wp) {
 	case 0:
 		m_pageMontana.UpdateData(FALSE);
@@ -1277,6 +1278,7 @@ LRESULT CbeamStabilizerDlg::updateUIinBatch(WPARAM wp, LPARAM lp) {
 		break;
 	case 13:
 		// Stop it
+		wasRunning = m_inBatchMeas;
 		SetDlgItemText(IDC_BUTTON7, L"Batch Measurement");
 		if (m_andor_inAcquisition.load()) {
 			OnBnClickedButton68();
@@ -1326,6 +1328,7 @@ LRESULT CbeamStabilizerDlg::updateUIinBatch(WPARAM wp, LPARAM lp) {
 			);
 		}
 		m_thread_integratedMeasurement_running.store(false);
+		if (wasRunning) OnAgentBatchEnded();
 		m_inBatchMeas = false;
 		break;
 	case 14:
@@ -1338,6 +1341,7 @@ LRESULT CbeamStabilizerDlg::updateUIinBatch(WPARAM wp, LPARAM lp) {
 		// Stop it
 		if (m_thread_integratedMeasurement.joinable()) {
 			m_thread_integratedMeasurement.join();
+			OnAgentBatchRoundDone();
 		}
 		m_thread_integratedMeasurement_running.store(false);
 		m_inBatchMeas = false;
@@ -1379,14 +1383,21 @@ LRESULT CbeamStabilizerDlg::updateUIinBatch(WPARAM wp, LPARAM lp) {
 }
 
 void CbeamStabilizerDlg::moveToPosition(int index, int position) {
-	//int xposition = (int) position;
-	if (index == 0) {
-		CC_MoveToPosition(m_dcSerial, position);
+	short err = (index == 0) ? CC_MoveToPosition(m_dcSerial, position)
+		: TCC_MoveToPosition(m_tdcSerial, position);
+	if (err != 0) {
+		DWORD st = (index == 0) ? CC_GetStatusBits(m_dcSerial) : TCC_GetStatusBits(m_tdcSerial);
+		int   pos = (index == 0) ? CC_GetPosition(m_dcSerial) : TCC_GetPosition(m_tdcSerial);
+		CString line;
+		line.Format(L"%s\tMoveToPosition FAILED\tmotor=%d target=%d (%.2f deg from home) pos=%d err=%d status=0x%08X\r\n",
+			(LPCWSTR)CTime::GetCurrentTime().Format(L"%Y-%m-%d %H:%M:%S"), index, position,
+			(position - m_pSHGParams.absPositions[index]) / m_pSHGParams.realToStep[index],
+			pos, (int)err, st);
+		CStdioFile f;
+		if (f.Open(GetExeDir() + L"\\motor_log.txt", CFile::modeCreate | CFile::modeNoTruncate | CFile::modeWrite)) {
+			f.SeekToEnd(); f.WriteString(line); f.Close();
+		}
 	}
-	else {
-		TCC_MoveToPosition(m_tdcSerial, position);
-	}
-	return;
 }
 
 float CbeamStabilizerDlg::GetPolarizerNextPosition(int type, int index) {
@@ -1673,10 +1684,12 @@ bool CbeamStabilizerDlg::DoNextStep(int index, bool status) { // true: next; fal
 	}
 	else if (index == m_coding_index[5]) {
 		// P SHG
+		// 在两个分支外面声明，后面等待时还要用到
+		int pol_index = m_pSHGParams.pol_ana_index[0];
+		int ana_index = m_pSHGParams.pol_ana_index[1];
+		int pol_pos = 0, ana_pos = 0;
+
 		if (m_pSHGParams.enable_full_round == 0) {
-			int pol_index = m_pSHGParams.pol_ana_index[0];
-			int ana_index = m_pSHGParams.pol_ana_index[1];
-			int pol_pos, ana_pos;
 			if (status) {
 				pol_pos = m_pSHGParams.rotation_dir[pol_index] * m_number_coding[index] * 360 / m_pSHGParams.SHG_angleBinning * m_pSHGParams.realToStep[pol_index] + m_pSHGParams.absPositions[pol_index];
 				if (m_number_coding[m_coding_index[4]] == 0) {
@@ -1695,89 +1708,38 @@ bool CbeamStabilizerDlg::DoNextStep(int index, bool status) { // true: next; fal
 					ana_pos = m_pSHGParams.rotation_dir[ana_index] * 90 * m_pSHGParams.realToStep[ana_index] + m_pSHGParams.absPositions[ana_index];
 				}
 			}
-			PostMessage(WM_UPDATE_BATCH, 14, 0);
-			moveToPosition(pol_index, pol_pos);
-			moveToPosition(ana_index, ana_pos);
 		}
 		else {
-
-			int pol_index = m_pSHGParams.pol_ana_index[0];
-			int ana_index = m_pSHGParams.pol_ana_index[1];
 			float pos;
-			int pol_pos, ana_pos;
 			if (status) {
 				pos = GetPolarizerNextPosition(m_number_coding[m_coding_index[4]], m_number_coding[index]);
-				
 			}
 			else {
 				pos = GetPolarizerNextPosition(m_number_coding[m_coding_index[4]], 0);
 			}
 			pol_pos = (int)(pos * m_pSHGParams.realToStep[pol_index] + m_pSHGParams.absPositions[pol_index]);
 			if (m_number_coding[m_coding_index[4]] == 0) {
-				ana_pos = pos * m_pSHGParams.realToStep[ana_index] + m_pSHGParams.absPositions[ana_index];
+				ana_pos = (int)(pos * m_pSHGParams.realToStep[ana_index] + m_pSHGParams.absPositions[ana_index]);
 			}
 			else {
-				ana_pos = (pos + 90) * m_pSHGParams.realToStep[ana_index] + m_pSHGParams.absPositions[ana_index];;
-			}
-			PostMessage(WM_UPDATE_BATCH, 14, 0);
-			moveToPosition(pol_index, pol_pos);
-			moveToPosition(ana_index, ana_pos);
-		}
-		while (waitTicks > 0)
-		{
-			
-			DWORD ret = WaitForSingleObject(m_hBatchStopEvent, 20);
-			if (ret == WAIT_OBJECT_0)
-			{
-				// Stop 被触发
-				return false;
-			}
-			waitTicks--;
-		}
-		int dcPos, tdcPos;
-		while (true)
-		{
-			DWORD ret = WaitForSingleObject(m_hBatchStopEvent, 20);
-			if (ret == WAIT_OBJECT_0)
-			{
-				// Stop 被触发
-				return false;
-			}
-			bool dcfinished = false;
-			bool tdcfinished = false;
-
-			if (m_dcConnected) {
-				CC_RequestStatusBits(m_dcSerial);
-				DWORD status = CC_GetStatusBits(m_dcSerial);
-
-				int movingCW = status & 0x10;
-				int movingCCW = status & 0x20;
-
-				if (!movingCW && !movingCCW) {
-					dcfinished = true;
-					dcPos = CC_GetPosition(m_dcSerial);
-				}
-
-			}
-			if (m_tdcConnected) {
-				TCC_RequestStatusBits(m_tdcSerial);
-				DWORD status = TCC_GetStatusBits(m_tdcSerial);
-				bool movingCW = status & 0x10;
-				bool movingCCW = status & 0x20;
-
-				if (!movingCW && !movingCCW) {
-					tdcfinished = true;
-					tdcPos = TCC_GetPosition(m_tdcSerial);
-				}
-
-			}
-			if (dcfinished && tdcfinished) {
-				break;
+				ana_pos = (int)((pos + 90) * m_pSHGParams.realToStep[ana_index] + m_pSHGParams.absPositions[ana_index]);
 			}
 		}
 
-		m_pSHGParams.currPositions[0] = dcPos - m_pSHGParams.absPositions[0];
-		m_pSHGParams.currPositions[1] = tdcPos - m_pSHGParams.absPositions[1];
+		PostMessage(WM_UPDATE_BATCH, 14, 0);
+		moveToPosition(pol_index, pol_pos);
+		moveToPosition(ana_index, ana_pos);
+
+		// 原来的 while (true) 只看"停没停"，命令被拒绝时会立刻退出，然后在错误的角度继续测。
+		// 现在要求"停了并且到位"，没到位会重试一次，仍然失败就返回 false：
+		// 调用方收到 false 会自己 PostMessage(WM_UPDATE_BATCH, 13, 0) 停止 Batch，这里不用再发。
+		if (!WaitPolarizersAt(pol_index, pol_pos, ana_index, ana_pos)) {
+			return false;
+		}
+
+		// 和原来一样：currPositions 按控制器编号（0 = DC，1 = TDC）记录相对 home 的位置
+		if (m_dcConnected)  m_pSHGParams.currPositions[0] = CC_GetPosition(m_dcSerial) - m_pSHGParams.absPositions[0];
+		if (m_tdcConnected) m_pSHGParams.currPositions[1] = TCC_GetPosition(m_tdcSerial) - m_pSHGParams.absPositions[1];
 		PostMessage(WM_UPDATE_BATCH, 5, 0);
 	}
 	else if (index == m_coding_index[6]) {
@@ -2139,6 +2101,7 @@ bool CbeamStabilizerDlg::SingleMeasurementStart() {
 		}
 		m_lockinParams.values[0] = m_lockinCom.GetValueX();
 		m_lockinParams.values[1] = m_lockinCom.GetValueY();
+		RecordDrrPoint(m_lockinParams.values[0], m_lockinParams.values[1]);
 		PostMessage(WM_UPDATE_BATCH, 15, 0);
 
 		CString savePath;
@@ -2263,9 +2226,11 @@ void CbeamStabilizerDlg::ThreadFunc_intergratedMeasurement() {
 		if (carry_index == -1) {
 			// Finished
 			if (m_loop_enabled) {
+
 				PostMessage(WM_UPDATE_BATCH, 16, 0);
 			}
 			else {
+				m_batchEndReason.store(BatchEnd_Completed);
 				PostMessage(WM_UPDATE_BATCH, 13, 0);
 			}
 			return;
@@ -2777,6 +2742,7 @@ CString CbeamStabilizerDlg::SaveImageAndSpecVer0622()
 		return L"";
 	}
 	else {
+		RecordAndorFrame(pImage, hsize, vsize);
 		int szlengthx;
 		int szlengthy;
 		szlengthx = hsize;
@@ -3049,6 +3015,7 @@ void CbeamStabilizerDlg::OnTimer(UINT_PTR nIDEvent)
 			m_pageMeasureInfo.OnBnClickedButton81();
 			CString filePath;
 			filePath = SaveImageAndSpecVer0622();
+			RecordAndorFile(filePath);
 			//AfxMessageBox(filePath);
 			if (m_andor_isSettingROI) {
 				PSHG_Extract_ROI(filePath);
@@ -3427,7 +3394,9 @@ BOOL CbeamStabilizerDlg::OnInitDialog()
 		return ::PostMessage(hwnd, WM_AGENT_COMMAND, 0, reinterpret_cast<LPARAM>(holder)) != FALSE;
 		});
 	// 停止：直接在服务器线程执行，内容和 Stop 按钮（OnBnClickedButton99）完全一样，UI 卡住时也能停
+
 	m_agentServer.SetEmergencyStop([this] {
+		{ int none = BatchEnd_None; m_batchEndReason.compare_exchange_strong(none, BatchEnd_StoppedByUser); }
 		SetEvent(m_hBatchStopEvent);
 		m_thread_integratedMeasurement_running.store(false);
 		});
@@ -8018,6 +7987,7 @@ void CbeamStabilizerDlg::OnBnClickedButton7()
 	}
 	UpdateData(TRUE);
 	ResetEvent(m_hBatchStopEvent);
+	
 	if (m_andorParams.enable_preview) {
 		AfxMessageBox(L"Please disable Preview!");
 		return;
@@ -8037,7 +8007,7 @@ void CbeamStabilizerDlg::OnBnClickedButton7()
 	}
 	m_orderList.EnableWindow(FALSE);   // 运行中锁住列表
 
-
+	OnAgentBatchStarted();
 	if (m_measureInfo.loop) {
 		m_loop_enabled = true;
 	}
@@ -8589,19 +8559,147 @@ void CbeamStabilizerDlg::OnBnClickedButton98()
 		return;
 	}
 	SingleMeasurementStart();
-	if (m_shutter_isOpen) {
-		ToggleEnable(m_hSC10);
-		m_shutter_isOpen = false;
-		PostMessage(WM_UPDATE_BATCH, 10, 0);
+	if (m_measureInfo.meas_type == 3) {
+		if (m_shutter_isOpen) {
+			ToggleEnable(m_hSC10);
+			m_shutter_isOpen = false;
+			PostMessage(WM_UPDATE_BATCH, 10, 0);
+		}
+		if (m_pump_shutter_isOpen) {
+			SC_SetOperatingState(m_scSerial, 0);
+			m_pump_shutter_isOpen = false;
+			PostMessage(WM_UPDATE_BATCH, 11, 0);
+		}
 	}
-	if (m_pump_shutter_isOpen) {
-		SC_SetOperatingState(m_scSerial, 0);
-		m_pump_shutter_isOpen = false;
-		PostMessage(WM_UPDATE_BATCH, 11, 0);
-	}
+	
 	return;
 }
+// 和 Connect 按钮相同：Close -> Open -> StartPolling。Thorlabs 自己的软件重连有时也要 4 s 左右，
+// 所以打开后最多等 6 s，直到状态字里出现"电机已连接"位 0x100（你日志里正常时的 0x...508 就带这一位）。
+bool CbeamStabilizerDlg::ReconnectPolarizer(int idx)
+{
+	auto stopRequested = [&](DWORD ms) { return WaitForSingleObject(m_hBatchStopEvent, ms) == WAIT_OBJECT_0; };
 
+	m_motorEvents.reconnecting = true;
+	m_motorEvents.reconnects++;
+	//m_motorEvents.Report(AgentMotorEvents::Reconnecting, idx);
+
+	bool ok = false;
+	if (idx == 0) {
+		CC_Close(m_dcSerial);
+		if (!stopRequested(1000) && CC_Open(m_dcSerial) == 0) { CC_StartPolling(m_dcSerial, 200); ok = true; }
+	}
+	else {
+		TCC_Close(m_tdcSerial);
+		if (!stopRequested(1000) && TCC_Open(m_tdcSerial) == 0) { TCC_StartPolling(m_tdcSerial, 200); ok = true; }
+	}
+
+	if (ok) {                                   // 等控制器真正回应
+		ok = false;
+		DWORD t0 = GetTickCount();
+		while (GetTickCount() - t0 < 6000) {
+			if (stopRequested(100)) break;
+			DWORD st = (idx == 0) ? CC_GetStatusBits(m_dcSerial) : TCC_GetStatusBits(m_tdcSerial);
+			if (st & 0x100) { ok = true; break; }
+		}
+	}
+
+	m_motorEvents.reconnecting = false;
+	if (!ok) {
+		m_motorEvents.Report(AgentMotorEvents::ReconnectFailed, idx);
+	}
+	
+	return ok;
+}
+
+// 返回 true = 两个电机都到位；false = 用户按了 Stop，或者重试、重连之后仍然没到位
+//   第 1 次：正常等待
+//   第 2 次：重发命令
+//   第 3 次：自动断开重连两个控制器（和手动重连一样），再重发命令
+bool CbeamStabilizerDlg::WaitPolarizersAt(int polIdx, int polTarget, int anaIdx, int anaTarget)
+{
+	const int   kTolCounts = 50;      // 约 0.026°（1919.6 counts/°）
+	const DWORD kSettleMs = 3000;    // 发出命令后先等这么久：状态和位置都是轮询缓存，不是实时的（沿用你原来的 2 s）
+	const DWORD kStableMs = 600;     // 之后要连续这么久都显示"已停止"（约 3 个轮询周期），才去比较位置
+	const DWORD kTimeoutMs = 120000;   // 单次移动最长等待时间
+
+	auto connected = [&](int idx) { return idx == 0 ? m_dcConnected : m_tdcConnected; };
+	auto status = [&](int idx) { return idx == 0 ? CC_GetStatusBits(m_dcSerial) : TCC_GetStatusBits(m_tdcSerial); };
+	auto position = [&](int idx) { return idx == 0 ? CC_GetPosition(m_dcSerial) : TCC_GetPosition(m_tdcSerial); };
+	auto waitOrStop = [&](DWORD ms) { return WaitForSingleObject(m_hBatchStopEvent, ms) == WAIT_OBJECT_0; };
+
+	for (int attempt = 0; attempt < 3; ++attempt) {
+		if (waitOrStop(kSettleMs)) return false;               // 固定等待，期间可以响应 Stop
+
+		DWORD t0 = GetTickCount();
+		DWORD stoppedSince = 0;
+		bool reached = false;
+		while (GetTickCount() - t0 < kTimeoutMs) {
+			if (waitOrStop(50)) return false;
+			if (!connected(polIdx) || !connected(anaIdx)) {
+				LogMotorProblem(L"controller disconnected", polIdx, polTarget, anaIdx, anaTarget);
+				return false;
+			}
+			bool moving = (status(polIdx) & 0x30) || (status(anaIdx) & 0x30);   // 0x10 顺时针，0x20 逆时针
+			if (moving) { stoppedSince = 0; continue; }
+			if (stoppedSince == 0) stoppedSince = GetTickCount();
+			if (GetTickCount() - stoppedSince < kStableMs) continue;
+
+			reached = abs(position(polIdx) - polTarget) <= kTolCounts &&
+				abs(position(anaIdx) - anaTarget) <= kTolCounts;
+			break;                                             // 已经确认停下：到位就成功，没到位就进入下一次尝试
+		}
+		if (reached) {
+			
+			if (attempt > 0) LogMotorProblem(L"recovered", polIdx, polTarget, anaIdx, anaTarget);
+			m_motorEvents.recoveries++;
+			////m_motorEvents.Report(AgentMotorEvents::Recovered, -1);
+			//m_agentServer.PublishEvent();
+			return true;
+		}
+
+		if (attempt == 0) {
+			LogMotorProblem(L"not at target, resending command", polIdx, polTarget, anaIdx, anaTarget);
+		}
+		else if (attempt == 1) {
+			LogMotorProblem(L"still not at target, reconnecting controllers", polIdx, polTarget, anaIdx, anaTarget);
+			if (!ReconnectPolarizer(polIdx) || !ReconnectPolarizer(anaIdx)) {
+				LogMotorProblem(L"reconnect FAILED, please reconnect manually", polIdx, polTarget, anaIdx, anaTarget);
+				m_motorEvents.failures++;                                                                         // 新增
+				{ int none = BatchEnd_None; m_batchEndReason.compare_exchange_strong(none, BatchEnd_MotorFailure); } // 新增
+				return false;
+			}
+			if (waitOrStop(1000)) return false;                // 等轮询送来第一批新状态
+		}
+		else {
+			LogMotorProblem(L"not at target after reconnect, stopping batch", polIdx, polTarget, anaIdx, anaTarget);
+			m_motorEvents.failures++;
+			{ int none = BatchEnd_None; m_batchEndReason.compare_exchange_strong(none, BatchEnd_MotorFailure); }
+			m_motorEvents.Report(AgentMotorEvents::BatchStopped, -1);
+			m_agentServer.PublishEvent();
+			return false;
+		}
+		moveToPosition(polIdx, polTarget);
+		moveToPosition(anaIdx, anaTarget);
+	}
+	return false;
+}
+
+// 写一行到 exe 目录下的 motor_log.txt：时间、原因、目标位置、实际位置、完整状态字
+void CbeamStabilizerDlg::LogMotorProblem(const wchar_t* what, int polIdx, int polTarget, int anaIdx, int anaTarget)
+{
+	auto status = [&](int idx) { return idx == 0 ? CC_GetStatusBits(m_dcSerial) : TCC_GetStatusBits(m_tdcSerial); };
+	auto position = [&](int idx) { return idx == 0 ? CC_GetPosition(m_dcSerial) : TCC_GetPosition(m_tdcSerial); };
+	CString line;
+	line.Format(L"%s\t%s\tpol[%d] target=%d pos=%d status=0x%08X\tana[%d] target=%d pos=%d status=0x%08X\r\n",
+		(LPCWSTR)CTime::GetCurrentTime().Format(L"%Y-%m-%d %H:%M:%S"), what,
+		polIdx, polTarget, position(polIdx), status(polIdx),
+		anaIdx, anaTarget, position(anaIdx), status(anaIdx));
+	CStdioFile f;
+	if (f.Open(GetExeDir() + L"\\motor_log.txt", CFile::modeCreate | CFile::modeNoTruncate | CFile::modeWrite)) {
+		f.SeekToEnd(); f.WriteString(line); f.Close();
+	}
+}
 void CbeamStabilizerDlg::updateDelayPosition() {
 	if (m_measureInfo.hardwareConnection[8]) {
 		m_delayStage.positions[0] = m_delayStage_COM.GetPosition();
@@ -8766,6 +8864,7 @@ void CbeamStabilizerDlg::OnBnClickedButton82()
 void CbeamStabilizerDlg::OnBnClickedButton99()
 {
 	// TODO: Add your control notification handler code here
+	{ int none = BatchEnd_None; m_batchEndReason.compare_exchange_strong(none, BatchEnd_StoppedByUser); }
 	SetEvent(m_hBatchStopEvent);
 	m_thread_integratedMeasurement_running.store(false);
 }
