@@ -22,7 +22,8 @@ The application provides a central MFC-based interface for coordinating several 
 - **Shutter control:** integration of electronically controlled optical shutters into measurement sequences.
 - **Batch measurement workflows:** coordinated acquisition routines with measurement status updates and configurable experimental conditions.
 - **Mixed-radix scanning:** multi-parameter scans with carry-based progression, disabled-dimension skipping, channel-dependent angular scan lengths, and a **scan order that can be rearranged in the GUI** (drag-and-drop list on the main dialog).
-- **Local agent interface:** a loopback-only HTTP API for status queries, parameter changes, scan order, single measurements, instrument moves, and batch start/stop, gated by an on-screen "Allow agent control" switch (see [Local agent interface](#local-agent-interface)).
+- **Local agent interface:** a loopback-only HTTP API for status queries, parameter changes, scan order, single measurements, instrument moves, and batch start/stop, gated by an on-screen "Allow agent control" switch, plus a long-poll **event channel** that tells the agent when a batch ends, a loop round completes, or a motor problem occurs (see [Local agent interface](#local-agent-interface)).
+- **Polarizer motion verification:** during a batch, every polarizer/analyzer move is checked against its target; a motor that stops short is sent the command again and, if needed, its controller is reconnected automatically before the batch continues (see [Polarizer motion verification and automatic reconnection](#polarizer-motion-verification-and-automatic-reconnection)).
 
 These capabilities are present in the source code, but their availability in a particular installation depends on connected hardware, vendor drivers, and the configured experiment.
 
@@ -92,7 +93,7 @@ These capabilities are present in the source code, but their availability in a p
 └── plot_results.py                # Python scientific plotting helper
 ```
 
-Files created at run time next to the executable: `scanOrder.txt` (saved scan order), `agent_token.txt` (access token, deleted on exit), and `agent_log.txt` (audit log of agent commands).
+Files created at run time next to the executable: `scanOrder.txt` (saved scan order), `agent_token.txt` (access token, deleted on exit), `agent_log.txt` (audit log of agent commands), and `motor_log.txt` (polarizer command failures, retries and reconnections).
 
 This tree highlights the principal files rather than listing every dialog, parameter class, or resource.
 
@@ -115,6 +116,8 @@ The seven logical dimensions configured in `initialize_coding()` are:
 | 6 | Pump setting | Scanned pump power or pump polarization, depending on pump type |
 
 The table shows the *logical* dimensions. Their positions in the counter are determined by `m_coding_index`, so scan priority is not tied to the order in this table. Disabled dimensions are marked with `-1` and excluded from counting.
+
+**Temperature point count.** The number of temperature points is computed from the temperature **measured when the batch starts**, `ceil(|end − T_start| / step)`, and the points are `T_start + n·step`. Small fluctuations of `T_start` can therefore change the count by one. For example, with end = 90 K and step = 2 K, a start reading of 9.99 K gives 41 points (last ≈ 90 K), whereas 10.02 K gives 40 points (last ≈ 88 K). Check the temperature axis count in the snapshot (`batch.scan_order`) before a long run, or set the end value half a step beyond the last temperature you need.
 
 ### How the counter works
 
@@ -244,18 +247,67 @@ Design rules:
 | `POST /api/v1/move` | Move one instrument: polarizers, pump (power or polarization), temperature, magnet, delay stage | UI |
 | `POST /api/v1/batch/start` | Start a batch after the same checks as the Start button | UI |
 | `POST /api/v1/batch/stop` | Stop the running batch after the current step | server |
+| `GET /api/v1/events?after=N&timeout_s=T` | Long poll: answers as soon as an event newer than `N` exists, or after `T` seconds (1–30, default 25) | server |
 
-Every snapshot carries `snapshot_age_ms` and `stale` (true when older than 3 s, e.g. while the UI thread is busy). For devices that are not connected, the snapshot shows last known or configured values rather than live readings.
+The server listens on `127.0.0.1:8765` (set in `OnInitDialog`). Every snapshot carries `snapshot_age_ms` and `stale` (true when older than 3 s, e.g. while the UI thread is busy). For devices that are not connected, the snapshot shows last known or configured values rather than live readings.
+
+### Events and notifications
+
+The server cannot call the agent, and the agent (a language model) only runs when the database manager starts a turn. Notifications therefore work by **long polling**: the database manager keeps one `GET /api/v1/events` request open in the background; the acquisition application answers it as soon as something happens, and the database manager then decides whether to start an agent turn or send a message.
+
+**What publishes an event.** `AgentServer::PublishEvent()` increments a counter, `event_seq`. It is called (on the UI thread, after the snapshot has been refreshed) when:
+
+| Source | When |
+| --- | --- |
+| `OnAgentBatchRoundDone()` | Loop mode: the first sweep finished and the reverse sweep starts (`case 16`) |
+| `OnAgentBatchEnded()` | The batch is over, for any reason (`case 13`) |
+| `WaitPolarizersAt()` | A polarizer move succeeded only after a resend/reconnection, or the batch is stopped because a motor did not reach its target |
+
+Starting a batch does not publish an event; a batch started through `POST /api/v1/batch/start` returns its own result.
+
+**Reply.** The reply contains `ok`, `changed`, `event_seq`, `reset`, `snapshot_age_ms`, `stale`, and `data` with the `batch`, `motor_events` and `last_measurement` sections taken **after** the event. `batch.last_event` describes the most recent batch event:
+
+| Field | Meaning |
+| --- | --- |
+| `event_no` | Counter of batch events only (round completed / batch ended) |
+| `kind` | `round_completed` or `batch_ended` |
+| `result` | For `batch_ended`: `completed`, `stopped_by_user`, `motor_failure`, or `stopped` |
+| `started`, `ended` | Local times of batch start and of this event |
+| `points`, `rounds` | Measurement points taken in this batch, and completed sweeps |
+
+| `result` | Meaning |
+| --- | --- |
+| `completed` | All points were measured (in loop mode: both sweeps) |
+| `stopped_by_user` | The Stop button was pressed, or the agent sent `batch/stop` |
+| `motor_failure` | A polarizer did not reach its target after resend and reconnection |
+| `stopped` | Any other reason (device error, failed check, …) |
+
+`motor_events` holds running totals for the session: `reconnecting`, `reconnects`, `recoveries`, `failures`, and the last motor event (`kind`, controller, time).
+
+**Rules for a listener.**
+
+- Use `event_seq` only as the long-poll cursor (`after=`). It counts *all* events, so it does not match `event_no`, and several events between two polls arrive as one reply with `event_seq` advanced by more than one.
+- Decide what happened by comparing `batch.last_event.event_no` and `motor_events.failures` with the values seen last time. Remember them from the first reply after the listener starts, without notifying, so old events are not reported again.
+- `event_seq` lives in memory and starts from 0 every time the acquisition application starts. If `after` is larger than the current `event_seq`, the server answers immediately with `"reset": true`; the listener should then take the new `event_seq` and reset its remembered values.
+- If requests fail (`acquisition_not_running`, connection refused), the application is closed or has crashed. If replies keep arriving with `"stale": true`, the server is alive but the UI thread is not refreshing the snapshot. Both cases can only be detected by the listener, because the acquisition application cannot report them itself.
+
+`AcquisitionClient.cs` (in the database manager integration files) contains `WaitForEventAsync`, `ParseEventSeq`, and an example listener that follows these rules.
 
 ### Safety and access control
 
 - **Loopback only.** The server binds `127.0.0.1` with an exclusive bind (`SO_EXCLUSIVEADDRUSE`), so other computers cannot connect and other local programs cannot take over the port.
-- **Per-session token.** A random 256-bit token is written to `agent_token.txt` next to the executable at start-up and deleted on exit. Requests without it are refused. No CORS headers are sent.
+- **Per-session token.** A random 256-bit token is written to `agent_token.txt` next to the executable at start-up, **only after the port has been bound successfully**, and deleted on a normal exit. It does not change while the application is running. If the application crashes, the file stays behind with a token that no longer works and is overwritten at the next start; if a second instance cannot bind the port, it does not touch the file. Clients should read the file before each request. Requests without a valid token are refused with 401. No CORS headers are sent.
 - **Human switch.** Every command that changes something requires the **"Allow agent control"** checkbox on the main dialog (off by default). Stop is always allowed.
 - **Checks before acting.** Commands are refused while a batch is running, when the device is not connected, while a motor is still moving or a temperature ramp is running, when the pump mode does not match the request, or when the camera is acquiring (for exposure/gain changes).
 - **Hard limits.** Numeric targets are checked against the `LIMITS` block at the top of `AgentCommands.cpp` (temperature, field, delay position, power, exposure, gain, ramp rate, …). The agent cannot change them. **These values must be set for each setup before use.**
 - **All-or-nothing parameter changes.** If any field in a request is invalid, nothing is changed and every problem is listed.
 - **Audit log.** Every command is appended to `agent_log.txt` with time, command, status, request, and result.
+
+### Behavior notes
+
+- **Agent commands share the UI thread.** While the UI thread is busy (for example during a magnet move, which runs on it), agent commands wait and may be abandoned after 5 s, and the snapshot is reported as stale.
+- **Manual vs. batch polarizer direction:** manual polarizer moves (buttons and agent) do not apply `rotation_dir`; batch moves do.
+- **Server start failure is silent.** If `m_agentServer.Start` fails (for example because the port is taken), the acquisition application keeps running and only writes a `TRACE` line. See [Troubleshooting the agent interface](#troubleshooting-the-agent-interface).
 
 ### Building the agent interface
 
@@ -263,6 +315,40 @@ Every snapshot carries `snapshot_age_ms` and `stale` (true when older than 3 s, 
 - `ws2_32.lib` is linked automatically by `httplib.h`.
 - With SDL checks enabled, add `_CRT_SECURE_NO_WARNINGS;_WINSOCK_DEPRECATED_NO_WARNINGS` to `AgentServer.cpp` only, if needed.
 - The snapshot can be extended by adding fields in `BuildAgentSnapshot()`; only read values already held in memory there.
+- To notify the agent of a new kind of event, update the relevant state, then call `m_agentServer.UpdateSnapshot(BuildAgentSnapshot())` followed by `m_agentServer.PublishEvent()`. Do not publish on paths that run for every measurement point.
+
+### Troubleshooting the agent interface
+
+| Symptom | Likely cause | Check |
+| --- | --- | --- |
+| Every request returns **404**, with an empty body | Another program is listening on the port (for example a .NET `HttpListener`, which shows up as process `System`, PID 4), so the acquisition server never started | `Get-NetTCPConnection -LocalPort 8765 -State Listen`; `netsh http show servicestate`. Move the other program to a different port |
+| Every request returns **401** | The token file is from an earlier run, or the client reads a different file | Read `agent_token.txt` next to the running executable; restart the acquisition application |
+| `/api/v1/events` returns 404 but `/api/v1/ping` works | The running executable was built from an older `AgentServer.cpp` | Rebuild and check that the executable you start is the one you built |
+| No notification although a batch ended | The listener uses a different port or token path, was not started, or remembers `event_seq` from a previous run | Call `/api/v1/events?after=<current>&timeout_s=25` from PowerShell and stop a batch during the wait; it should answer within about 1 s with `changed: true` |
+| Events arrive during a normally running batch | `PublishEvent()` is called on a path that runs for every move or point | Search for `PublishEvent` and compare with the table in [Events and notifications](#events-and-notifications); check whether `motor_events.reconnects` increases at the same rate |
+
+A quick manual test from PowerShell:
+
+```powershell
+$t = (Get-Content "<exe folder>\agent_token.txt").Trim()
+$h = @{ Authorization = "Bearer $t" }
+Invoke-RestMethod "http://127.0.0.1:8765/api/v1/ping" -Headers $h
+Invoke-RestMethod "http://127.0.0.1:8765/api/v1/events?after=0&timeout_s=1" -Headers $h
+```
+
+## Polarizer motion verification and automatic reconnection
+
+The polarizer and analyzer motors are driven by a Thorlabs K-Cube (KDC) and a T-Cube (TDC) DC servo controller through the Kinesis C API. Occasionally a controller (in practice, the older T-Cube) stops executing move commands while still reporting a normal status: the batch continues, but the motor stays where it is. To prevent measuring at the wrong angle, every batch move is verified in `WaitPolarizersAt()`:
+
+1. After sending both move commands, wait `kSettleMs` (3 s). Status and position are polled values cached by Kinesis every 200 ms, not live readings.
+2. Wait until both motors report "not moving" (status bits `0x10`/`0x20` clear) continuously for `kStableMs` (600 ms), then compare the positions with the targets (tolerance `kTolCounts` = 50 counts, about 0.026°). A motor that keeps moving is waited for up to `kTimeoutMs` (120 s).
+3. **Not at target:** send the commands again and repeat step 2.
+4. **Still not at target:** reconnect both controllers (`ReconnectPolarizer()`: `Close` → wait 1 s → `Open` → `StartPolling(200)` → wait up to 6 s for status bit `0x100`, "motor connected"), send the commands again and repeat step 2.
+5. **Still not at target, or reconnection failed:** stop the batch; the end reason is `motor_failure`.
+
+A Stop request is honored at every waiting step. Every resend, reconnection and failure is written to `motor_log.txt` with the targets, positions and full status words, and counted in the snapshot's `motor_events`. A typical recovery (resend + reconnection) costs about 10 s for the affected point; the measurement itself is taken only after the motors are confirmed at the target.
+
+If `motor_events.reconnects` grows steadily during long runs, the controller is a candidate for replacement; the K-Cube uses the same `CC_` functions, so only the DLL loaded for `hTDC` and the serial number change.
 
 ## Experimental workflow
 
@@ -276,7 +362,7 @@ A typical measurement follows this general sequence:
 6. **Save and process results.** Camera data and experiment metadata are written to the selected output location. Image-processing and plotting functions may be used for additional analysis.
 7. **Manage acquired data.** Use the companion database manager for downstream organization and retrieval.
 
-Steps 2–5 can also be carried out by the database manager's agent through the [local agent interface](#local-agent-interface) when "Allow agent control" is checked.
+Steps 2–5 can also be carried out by the database manager's agent through the [local agent interface](#local-agent-interface) when "Allow agent control" is checked. With the event listener running in the database manager, the agent is told when the batch ends or a motor problem occurs, so it does not need to poll during long runs.
 
 ## Building
 
@@ -393,7 +479,8 @@ Experimental instruments
          |
 Integrated SHG Data Acquisition System  <---- local agent interface (127.0.0.1) ----+
   - instrument control                        status, parameters, moves,           |
-  - measurement sequencing                    single measurement, batch start/stop  |
+  - measurement sequencing                    single measurement, batch start/stop, |
+                                              events (long poll)                    |
   - camera acquisition                                                              |
   - metadata recording                                                              |
          |                                                                          |
@@ -403,7 +490,7 @@ Measurement files + database.csv  ------------------------------------------>  D
                                                                                 - AI agent (tool calling)
 ```
 
-The data path is file-based (`.asc`, `.raw`, `database.csv`); the agent interface carries control and status only.
+The data path is file-based (`.asc`, `.raw`, `database.csv`); the agent interface carries control, status and event notifications only.
 
 ## Contributing
 
